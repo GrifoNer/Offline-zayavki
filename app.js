@@ -98,7 +98,7 @@ async function syncWithServer() {
     }
     
     syncBtn.disabled = true;
-    syncBtn.textContent = '🔄 Синхронизация...';
+    syncBtn.textContent = 'Синхронизация...';
     
     try {
         const unsyncedTickets = tickets.filter(t => !t.synced);
@@ -137,14 +137,14 @@ async function syncWithServer() {
                         tickets[index] = { ...updatedTicket, synced: true };
                     }
                     successCount++;
-                    console.log(`✅ Заявка ${ticket.id} синхронизирована`);
+                    console.log(`Заявка ${ticket.id} синхронизирована`);
                 } else {
                     const error = await response.json();
-                    console.error(`❌ Ошибка ${ticket.id}:`, error);
+                    console.error(`Ошибка ${ticket.id}:`, error);
                     errorCount++;
                 }
             } catch (err) {
-                console.error(`❌ Ошибка при синхронизации ${ticket.id}:`, err);
+                console.error(`Ошибка при синхронизации ${ticket.id}:`, err);
                 errorCount++;
             }
         }
@@ -153,9 +153,9 @@ async function syncWithServer() {
         updateUI();
         
         if (errorCount === 0) {
-            showNotification(`✅ Синхронизировано ${successCount} заявок`, 'success');
+            showNotification(`Синхронизировано ${successCount} заявок`, 'success');
         } else {
-            showNotification(`⚠️ Синхронизировано ${successCount}, ошибок: ${errorCount}`, 'warning');
+            showNotification(`Синхронизировано ${successCount}, ошибок: ${errorCount}`, 'warning');
         }
         
     } catch (error) {
@@ -163,7 +163,7 @@ async function syncWithServer() {
         showNotification('Ошибка синхронизации: ' + error.message, 'error');
     } finally {
         syncBtn.disabled = false;
-        syncBtn.textContent = '🔄 Синхронизация';
+        syncBtn.textContent = 'Синхронизация';
     }
 }
 
@@ -246,7 +246,7 @@ function updateUI() {
     if (filtered.length === 0) {
         ticketsList.innerHTML = `
             <div class="empty-state">
-                <p>📭 Нет заявок</p>
+                <p>Нет заявок</p>
                 <button class="btn-primary" onclick="document.getElementById('addTicketBtn').click()">
                     Создать первую заявку
                 </button>
@@ -274,7 +274,7 @@ function updateUI() {
             </div>
             <div class="ticket-meta">
                 <div class="ticket-date">
-                    📅 ${new Date(ticket.createdAt).toLocaleString('ru-RU')}
+                     ${new Date(ticket.createdAt).toLocaleString('ru-RU')}
                 </div>
                 <div class="ticket-actions">
                     <button class="btn-secondary" onclick="editTicket('${ticket.id}')">✏️ Редактировать</button>
@@ -292,7 +292,7 @@ function getPriorityText(priority) {
 }
 
 function getStatusText(status) {
-    const map = { new: '📝 Новая', in_progress: '⚙️ В работе', completed: '✅ Завершена' };
+    const map = { new: 'Новая', in_progress: 'В работе', completed: 'Завершена' };
     return map[status] || status;
 }
 
