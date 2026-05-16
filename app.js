@@ -1,177 +1,238 @@
-// Глобальные переменные
 let tickets = [];
-let offlineQueue = [];
-let isOnline = navigator.onLine;
+let isOnline = false;
+let syncInProgress = false;
+let onlineCheckInterval = null;
 
-// DOM элементы
 const ticketsList = document.getElementById('ticketsList');
 const statusFilter = document.getElementById('statusFilter');
 const priorityFilter = document.getElementById('priorityFilter');
 const syncBtn = document.getElementById('syncBtn');
 const addTicketBtn = document.getElementById('addTicketBtn');
+const ticketsCount = document.getElementById('ticketsCount');
 const modal = document.getElementById('ticketModal');
 const ticketForm = document.getElementById('ticketForm');
 const modalTitle = document.getElementById('modalTitle');
 const cancelModalBtn = document.getElementById('cancelModalBtn');
-const statusIndicator = document.getElementById('statusIndicator');
+const modalCloseBtn = document.getElementById('modalCloseBtn');
+const statusDot = document.getElementById('statusDot');
+const statusText = document.getElementById('statusText');
 
-// API URL
-const API_URL = 'http://localhost:3001/api';
+const API_URL = '/api';
 
-// Инициализация приложения
 async function init() {
-    await loadFromLocalStorage();
+    loadFromLocalStorage();
     await loadFromServer();
     setupEventListeners();
     setupNetworkListeners();
     updateUI();
-    checkPendingSync();
+    await checkAndUpdateOnlineStatus();
+    startPeriodicOnlineCheck();
 }
 
-// Загрузка из localStorage
-async function loadFromLocalStorage() {
-    const savedTickets = localStorage.getItem('tickets');
-    const savedQueue = localStorage.getItem('offlineQueue');
-    
-    if (savedTickets) {
-        tickets = JSON.parse(savedTickets);
-        console.log('Загружено из localStorage:', tickets.length, 'заявок');
-    }
-    
-    if (savedQueue) {
-        offlineQueue = JSON.parse(savedQueue);
+async function checkRealOnlineStatus() {
+    try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3000);
+        
+        const response = await fetch(`${API_URL}/tickets`, {
+            method: 'HEAD',
+            signal: controller.signal
+        });
+        
+        clearTimeout(timeoutId);
+        return response.ok || response.status < 500;
+    } catch (error) {
+        return false;
     }
 }
 
-// Сохранение в localStorage
+async function checkAndUpdateOnlineStatus() {
+    const nowOnline = await checkRealOnlineStatus();
+    
+    if (isOnline !== nowOnline) {
+        isOnline = nowOnline;
+        updateOnlineStatusUI();
+        
+        if (isOnline) {
+            showNotification('Интернет появился', 'success');
+            await loadFromServer();
+            updateUI();
+        } else {
+            showNotification('Интернет пропал. Работаем офлайн', 'warning');
+        }
+    }
+    return isOnline;
+}
+
+function startPeriodicOnlineCheck() {
+    if (onlineCheckInterval) clearInterval(onlineCheckInterval);
+    onlineCheckInterval = setInterval(async () => {
+        await checkAndUpdateOnlineStatus();
+    }, 5000);
+}
+
+function updateOnlineStatusUI() {
+    if (statusDot && statusText) {
+        if (isOnline) {
+            statusDot.className = 'status-dot online';
+            statusText.textContent = 'Онлайн';
+            if (syncBtn) syncBtn.disabled = false;
+        } else {
+            statusDot.className = 'status-dot offline';
+            statusText.textContent = 'Офлайн';
+            if (syncBtn) syncBtn.disabled = true;
+        }
+    }
+}
+
+function setupNetworkListeners() {
+    window.addEventListener('online', async () => {
+        await checkAndUpdateOnlineStatus();
+    });
+    
+    window.addEventListener('offline', () => {
+        isOnline = false;
+        updateOnlineStatusUI();
+        showNotification('Интернет пропал', 'warning');
+    });
+}
+
+function loadFromLocalStorage() {
+    const saved = localStorage.getItem('tickets');
+    if (saved) {
+        try {
+            tickets = JSON.parse(saved);
+        } catch (e) {
+            tickets = [];
+        }
+    }
+}
+
 function saveToLocalStorage() {
     localStorage.setItem('tickets', JSON.stringify(tickets));
-    localStorage.setItem('offlineQueue', JSON.stringify(offlineQueue));
 }
 
-// Загрузка с сервера
 async function loadFromServer() {
     if (!isOnline) return;
     
     try {
-        console.log('Загрузка с сервера...');
         const response = await fetch(`${API_URL}/tickets`);
+        
         if (response.ok) {
             const serverTickets = await response.json();
-            console.log('Загружено с сервера:', serverTickets.length, 'заявок');
             
-            // Объединение с локальными данными
-            const mergedTickets = mergeTickets(tickets, serverTickets);
+            const mergedTickets = [];
+            const processedIds = new Set();
+            
+            for (const serverTicket of serverTickets) {
+                mergedTickets.push({
+                    ...serverTicket,
+                    synced: true
+                });
+                processedIds.add(serverTicket.id);
+            }
+            
+            for (const localTicket of tickets) {
+                if (localTicket.synced) continue;
+                if (processedIds.has(localTicket.id)) continue;
+                
+                mergedTickets.push({
+                    ...localTicket,
+                    synced: false
+                });
+            }
+            
+            mergedTickets.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+            
             tickets = mergedTickets;
             saveToLocalStorage();
             updateUI();
         }
     } catch (error) {
-        console.log('Не удалось загрузить с сервера:', error);
+        console.error('Load error:', error);
     }
 }
 
-// Объединение заявок
-function mergeTickets(localTickets, serverTickets) {
-    const merged = [...serverTickets];
-    
-    for (const localTicket of localTickets) {
-        const existingIndex = merged.findIndex(t => t.id === localTicket.id);
-        
-        if (existingIndex === -1 && !localTicket.synced) {
-            merged.push(localTicket);
-        } else if (existingIndex !== -1 && !localTicket.synced) {
-            if (localTicket.updatedAt > merged[existingIndex].updatedAt) {
-                merged[existingIndex] = localTicket;
-            }
-        }
-    }
-    
-    return merged;
-}
-
-// Синхронизация с сервером - ИСПРАВЛЕНО
 async function syncWithServer() {
     if (!isOnline) {
-        showNotification('Нет соединения с интернетом. Заявки будут синхронизированы позже.', 'warning');
+        showNotification('Нет соединения с интернетом', 'error');
         return;
     }
     
+    if (syncInProgress) {
+        showNotification('Синхронизация уже выполняется', 'info');
+        return;
+    }
+    
+    const unsyncedTickets = tickets.filter(t => !t.synced && t.id.startsWith('local_'));
+    
+    if (unsyncedTickets.length === 0) {
+        showNotification('Нет заявок для синхронизации', 'info');
+        return;
+    }
+    
+    syncInProgress = true;
     syncBtn.disabled = true;
     syncBtn.textContent = 'Синхронизация...';
     
-    try {
-        const unsyncedTickets = tickets.filter(t => !t.synced);
-        
-        if (unsyncedTickets.length === 0) {
-            showNotification('Нет данных для синхронизации', 'info');
-            return;
-        }
-        
-        console.log('Начинаем синхронизацию:', unsyncedTickets.length, 'заявок');
-        
-        // Отправляем каждую заявку отдельно для лучшей обработки ошибок
-        let successCount = 0;
-        let errorCount = 0;
-        
-        for (const ticket of unsyncedTickets) {
-            try {
-                console.log(`Синхронизация заявки ${ticket.id}: ${ticket.title}`);
+    let successCount = 0;
+    let errorCount = 0;
+    
+    for (const localTicket of unsyncedTickets) {
+        try {
+            const response = await fetch(`${API_URL}/tickets`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    title: localTicket.title,
+                    description: localTicket.description,
+                    priority: localTicket.priority
+                })
+            });
+            
+            if (response.ok) {
+                const serverTicket = await response.json();
                 
-                // Пробуем создать новую заявку
-                const response = await fetch(`${API_URL}/tickets`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        title: ticket.title,
-                        description: ticket.description,
-                        priority: ticket.priority
-                    })
-                });
-                
-                if (response.ok) {
-                    const updatedTicket = await response.json();
-                    // Обновляем локальную копию
-                    const index = tickets.findIndex(t => t.id === ticket.id);
-                    if (index !== -1) {
-                        tickets[index] = { ...updatedTicket, synced: true };
-                    }
-                    successCount++;
-                    console.log(`Заявка ${ticket.id} синхронизирована`);
-                } else {
-                    const error = await response.json();
-                    console.error(`Ошибка ${ticket.id}:`, error);
-                    errorCount++;
+                const localIndex = tickets.findIndex(t => t.id === localTicket.id);
+                if (localIndex !== -1) {
+                    tickets[localIndex] = {
+                        ...serverTicket,
+                        synced: true
+                    };
                 }
-            } catch (err) {
-                console.error(`Ошибка при синхронизации ${ticket.id}:`, err);
+                successCount++;
+            } else {
                 errorCount++;
             }
+        } catch (error) {
+            errorCount++;
         }
-        
-        saveToLocalStorage();
-        updateUI();
-        
-        if (errorCount === 0) {
-            showNotification(`Синхронизировано ${successCount} заявок`, 'success');
-        } else {
-            showNotification(`Синхронизировано ${successCount}, ошибок: ${errorCount}`, 'warning');
-        }
-        
-    } catch (error) {
-        console.error('Критическая ошибка синхронизации:', error);
-        showNotification('Ошибка синхронизации: ' + error.message, 'error');
-    } finally {
-        syncBtn.disabled = false;
-        syncBtn.textContent = 'Синхронизация';
     }
+    
+    saveToLocalStorage();
+    updateUI();
+    
+    if (errorCount === 0) {
+        showNotification(`Синхронизировано ${successCount} заявок`, 'success');
+    } else {
+        showNotification(`Синхронизировано ${successCount}, ошибок: ${errorCount}`, 'warning');
+    }
+    
+    syncInProgress = false;
+    syncBtn.disabled = false;
+    syncBtn.textContent = 'Синхронизация';
+    
+    await loadFromServer();
 }
 
-// Создание заявки
-async function createTicket(ticketData) {
+async function createTicket(data) {
+    const localId = `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    
     const newTicket = {
-        id: Date.now().toString(),
-        ...ticketData,
+        id: localId,
+        title: data.title.trim(),
+        description: data.description.trim(),
+        priority: data.priority,
         status: 'new',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -181,72 +242,114 @@ async function createTicket(ticketData) {
     tickets.unshift(newTicket);
     saveToLocalStorage();
     updateUI();
+    showNotification('Заявка сохранена локально', 'success');
     
     if (isOnline) {
         await syncWithServer();
-    } else {
-        showNotification('Заявка сохранена локально. Будет синхронизирована при появлении интернета.', 'info');
     }
 }
 
-// Обновление заявки
-async function updateTicket(id, updates) {
+async function updateTicket(id, data) {
     const index = tickets.findIndex(t => t.id === id);
     if (index === -1) return;
     
-    tickets[index] = {
-        ...tickets[index],
-        ...updates,
-        updatedAt: new Date().toISOString(),
-        synced: false
-    };
+    const isLocalTicket = id.startsWith('local_');
     
-    saveToLocalStorage();
-    updateUI();
-    
-    if (isOnline) {
-        await syncWithServer();
-    }
-}
-
-// Удаление заявки
-async function deleteTicket(id) {
-    if (!confirm('Вы уверены, что хотите удалить заявку?')) return;
-    
-    tickets = tickets.filter(t => t.id !== id);
-    saveToLocalStorage();
-    updateUI();
-    
-    if (isOnline) {
-        try {
-            await fetch(`${API_URL}/tickets/${id}`, { method: 'DELETE' });
-            showNotification('Заявка удалена', 'success');
-        } catch (error) {
-            console.error('Ошибка удаления на сервере:', error);
+    if (isLocalTicket) {
+        tickets[index] = {
+            ...tickets[index],
+            title: data.title.trim(),
+            description: data.description.trim(),
+            priority: data.priority,
+            status: data.status,
+            updatedAt: new Date().toISOString(),
+            synced: false
+        };
+        saveToLocalStorage();
+        updateUI();
+        showNotification('Локальная заявка обновлена', 'success');
+        
+        if (isOnline) {
+            await syncWithServer();
+        }
+    } else {
+        if (isOnline) {
+            try {
+                const response = await fetch(`${API_URL}/tickets/${id}`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                
+                if (response.ok) {
+                    const updatedTicket = await response.json();
+                    tickets[index] = { ...updatedTicket, synced: true };
+                    saveToLocalStorage();
+                    updateUI();
+                    showNotification('Заявка обновлена', 'success');
+                } else {
+                    showNotification('Ошибка обновления', 'error');
+                }
+            } catch (error) {
+                tickets[index] = {
+                    ...tickets[index],
+                    ...data,
+                    updatedAt: new Date().toISOString(),
+                    synced: false
+                };
+                saveToLocalStorage();
+                updateUI();
+                showNotification('Изменения сохранены локально', 'info');
+            }
+        } else {
+            tickets[index] = {
+                ...tickets[index],
+                ...data,
+                updatedAt: new Date().toISOString(),
+                synced: false
+            };
+            saveToLocalStorage();
+            updateUI();
+            showNotification('Изменения сохранены локально', 'info');
         }
     }
 }
 
-// Фильтрация заявок
-function getFilteredTickets() {
-    const statusValue = statusFilter.value;
-    const priorityValue = priorityFilter.value;
+async function deleteTicket(id) {
+    if (!confirm('Вы уверены, что хотите удалить заявку?')) return;
     
-    return tickets.filter(ticket => {
-        const statusMatch = statusValue === 'all' || ticket.status === statusValue;
-        const priorityMatch = priorityValue === 'all' || ticket.priority === priorityValue;
-        return statusMatch && priorityMatch;
-    });
+    const index = tickets.findIndex(t => t.id === id);
+    if (index === -1) return;
+    
+    const isLocalTicket = id.startsWith('local_');
+    
+    if (!isLocalTicket && isOnline) {
+        try {
+            await fetch(`${API_URL}/tickets/${id}`, { method: 'DELETE' });
+            tickets.splice(index, 1);
+            saveToLocalStorage();
+            updateUI();
+            showNotification('Заявка удалена', 'success');
+        } catch (error) {
+            showNotification('Ошибка удаления', 'error');
+        }
+    } else {
+        tickets.splice(index, 1);
+        saveToLocalStorage();
+        updateUI();
+        showNotification('Заявка удалена', 'success');
+    }
 }
 
-// Отображение заявок
 function updateUI() {
     const filtered = getFilteredTickets();
+    ticketsCount.textContent = filtered.length;
     
     if (filtered.length === 0) {
         ticketsList.innerHTML = `
             <div class="empty-state">
-                <p>Нет заявок</p>
+                <div class="empty-state-icon"></div>
+                <p>У вас пока нет заявок</p>
                 <button class="btn-primary" onclick="document.getElementById('addTicketBtn').click()">
                     Создать первую заявку
                 </button>
@@ -266,7 +369,7 @@ function updateUI() {
                     <span class="badge badge-status-${ticket.status}">
                         ${getStatusText(ticket.status)}
                     </span>
-                    ${!ticket.synced ? '<span class="badge" style="background:#FEF3C7;color:#D97706;">📱 Локально</span>' : ''}
+                    ${!ticket.synced ? '<span class="badge badge-offline">Офлайн</span>' : ''}
                 </div>
             </div>
             <div class="ticket-description">
@@ -274,20 +377,30 @@ function updateUI() {
             </div>
             <div class="ticket-meta">
                 <div class="ticket-date">
-                     ${new Date(ticket.createdAt).toLocaleString('ru-RU')}
+                    ${formatDate(ticket.createdAt)}
                 </div>
                 <div class="ticket-actions">
-                    <button class="btn-secondary" onclick="editTicket('${ticket.id}')">✏️ Редактировать</button>
-                    <button class="btn-danger" onclick="deleteTicket('${ticket.id}')">🗑️ Удалить</button>
+                    <button class="btn-secondary" onclick="editTicket('${ticket.id}')">Редактировать</button>
+                    <button class="btn-secondary" onclick="deleteTicket('${ticket.id}')">Удалить</button>
                 </div>
             </div>
         </div>
     `).join('');
 }
 
-// Вспомогательные функции
+function getFilteredTickets() {
+    const statusValue = statusFilter.value;
+    const priorityValue = priorityFilter.value;
+    
+    return tickets.filter(ticket => {
+        const statusMatch = statusValue === 'all' || ticket.status === statusValue;
+        const priorityMatch = priorityValue === 'all' || ticket.priority === priorityValue;
+        return statusMatch && priorityMatch;
+    });
+}
+
 function getPriorityText(priority) {
-    const map = { low: '🟢 Низкий', medium: '🟡 Средний', high: '🔴 Высокий' };
+    const map = { low: 'Низкий', medium: 'Средний', high: 'Высокий' };
     return map[priority] || priority;
 }
 
@@ -296,38 +409,57 @@ function getStatusText(status) {
     return map[status] || status;
 }
 
+function formatDate(dateString) {
+    const date = new Date(dateString);
+    return date.toLocaleString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+    });
+}
+
 function escapeHtml(str) {
     const div = document.createElement('div');
     div.textContent = str;
     return div.innerHTML;
 }
 
-// Редактирование заявки
+function openModal(ticketId = null) {
+    if (ticketId) {
+        const ticket = tickets.find(t => t.id === ticketId);
+        if (ticket) {
+            document.getElementById('ticketId').value = ticket.id;
+            document.getElementById('title').value = ticket.title;
+            document.getElementById('description').value = ticket.description;
+            document.getElementById('priority').value = ticket.priority;
+            document.getElementById('status').value = ticket.status;
+            modalTitle.textContent = 'Редактирование заявки';
+        }
+    } else {
+        document.getElementById('ticketId').value = '';
+        document.getElementById('title').value = '';
+        document.getElementById('description').value = '';
+        document.getElementById('priority').value = 'medium';
+        document.getElementById('status').value = 'new';
+        modalTitle.textContent = 'Новая заявка';
+    }
+    modal.classList.add('active');
+}
+
+function closeModal() {
+    modal.classList.remove('active');
+}
+
 function editTicket(id) {
-    const ticket = tickets.find(t => t.id === id);
-    if (!ticket) return;
-    
-    document.getElementById('ticketId').value = ticket.id;
-    document.getElementById('title').value = ticket.title;
-    document.getElementById('description').value = ticket.description;
-    document.getElementById('priority').value = ticket.priority;
-    document.getElementById('status').value = ticket.status;
-    modalTitle.textContent = 'Редактирование заявки';
-    modal.classList.add('active');
+    openModal(id);
 }
 
-// Добавление заявки
 function addTicket() {
-    document.getElementById('ticketId').value = '';
-    document.getElementById('title').value = '';
-    document.getElementById('description').value = '';
-    document.getElementById('priority').value = 'medium';
-    document.getElementById('status').value = 'new';
-    modalTitle.textContent = 'Создание заявки';
-    modal.classList.add('active');
+    openModal();
 }
 
-// Обработка формы
 ticketForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     
@@ -338,12 +470,12 @@ ticketForm.addEventListener('submit', async (e) => {
     const status = document.getElementById('status').value;
     
     if (!title || title.length < 3) {
-        alert('Название должно содержать минимум 3 символа');
+        showNotification('Название должно содержать минимум 3 символа', 'error');
         return;
     }
     
     if (!description || description.length < 10) {
-        alert('Описание должно содержать минимум 10 символов');
+        showNotification('Описание должно содержать минимум 10 символов', 'error');
         return;
     }
     
@@ -353,108 +485,46 @@ ticketForm.addEventListener('submit', async (e) => {
         await createTicket({ title, description, priority });
     }
     
-    modal.classList.remove('active');
+    closeModal();
 });
 
-// Закрытие модального окна
-function closeModal() {
-    modal.classList.remove('active');
-}
-
-if (cancelModalBtn) cancelModalBtn.addEventListener('click', closeModal);
-const modalClose = document.querySelector('.modal-close');
-if (modalClose) modalClose.addEventListener('click', closeModal);
-if (modal) modal.addEventListener('click', (e) => {
-    if (e.target === modal) closeModal();
-});
-
-// Настройка слушателей событий
 function setupEventListeners() {
-    if (statusFilter) statusFilter.addEventListener('change', updateUI);
-    if (priorityFilter) priorityFilter.addEventListener('change', updateUI);
-    if (addTicketBtn) addTicketBtn.addEventListener('click', addTicket);
-    if (syncBtn) syncBtn.addEventListener('click', syncWithServer);
-}
-
-// Настройка сетевых слушателей
-function setupNetworkListeners() {
-    window.addEventListener('online', () => {
-        isOnline = true;
-        updateOnlineStatus();
-        checkPendingSync();
-    });
-    
-    window.addEventListener('offline', () => {
-        isOnline = false;
-        updateOnlineStatus();
+    statusFilter.addEventListener('change', updateUI);
+    priorityFilter.addEventListener('change', updateUI);
+    addTicketBtn.addEventListener('click', addTicket);
+    syncBtn.addEventListener('click', syncWithServer);
+    cancelModalBtn.addEventListener('click', closeModal);
+    modalCloseBtn.addEventListener('click', closeModal);
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeModal();
     });
 }
 
-// Обновление статуса онлайн/офлайн
-function updateOnlineStatus() {
-    const statusDot = document.querySelector('.status-dot');
-    const statusText = document.querySelector('.status-text');
-    
-    if (!statusDot || !statusText) return;
-    
-    if (isOnline) {
-        statusDot.className = 'status-dot online';
-        statusText.textContent = 'Онлайн';
-        if (syncBtn) syncBtn.disabled = false;
-    } else {
-        statusDot.className = 'status-dot offline';
-        statusText.textContent = 'Офлайн';
-        if (syncBtn) syncBtn.disabled = true;
-    }
-}
-
-// Проверка ожидающих синхронизации
-async function checkPendingSync() {
-    if (isOnline && tickets.some(t => !t.synced)) {
-        console.log('Обнаружены несинхронизированные заявки, запускаем синхронизацию...');
-        await syncWithServer();
-    }
-}
-
-// Уведомления
-function showNotification(message, type) {
+function showNotification(message, type = 'info') {
     const notification = document.createElement('div');
+    notification.className = 'notification';
     notification.textContent = message;
-    const bgColor = type === 'success' ? '#10B981' : type === 'error' ? '#EF4444' : type === 'warning' ? '#F59E0B' : '#3B82F6';
-    notification.style.cssText = `
-        position: fixed;
-        bottom: 20px;
-        right: 20px;
-        padding: 12px 20px;
-        background: ${bgColor};
-        color: white;
-        border-radius: 8px;
-        z-index: 2000;
-        animation: slideIn 0.3s ease;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-        font-size: 14px;
-        font-weight: 500;
-    `;
     
+    const colors = {
+        success: '#10B981',
+        error: '#EF4444',
+        warning: '#F59E0B',
+        info: '#6366F1'
+    };
+    
+    notification.style.background = colors[type] || colors.info;
     document.body.appendChild(notification);
+    
     setTimeout(() => {
-        notification.remove();
-    }, 3000);
+        notification.style.animation = 'slideInRight 0.3s reverse';
+        setTimeout(() => notification.remove(), 300);
+    }, 4000);
 }
 
-// Обновление статуса при загрузке
-updateOnlineStatus();
-
-// Инициализация
-init();
-
-// Регистрация Service Worker
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js')
-        .then(registration => {
-            console.log('Service Worker зарегистрирован:', registration);
-        })
-        .catch(error => {
-            console.log('Ошибка регистрации Service Worker:', error);
-        });
+        .then(reg => console.log('Service Worker registered'))
+        .catch(err => console.error('SW error:', err));
 }
+
+init();

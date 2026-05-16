@@ -4,102 +4,96 @@ const fs = require('fs');
 const path = require('path');
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = 3001;
 
-// Middleware - УЛУЧШЕННЫЙ CORS
-app.use(cors({
-    origin: ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:8000', 'http://127.0.0.1:8000'],
-    credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type']
-}));
+app.use(cors());
 app.use(express.json());
 
-// Путь к файлу с данными
-const dataPath = path.join(__dirname, 'data', 'tickets.json');
+const frontendPath = path.join(__dirname, '..', 'frontend');
 
-// Убедимся, что директория data существует
+if (!fs.existsSync(frontendPath)) {
+    console.error('Frontend folder not found:', frontendPath);
+} else {
+    app.use(express.static(frontendPath));
+}
+
 const dataDir = path.join(__dirname, 'data');
+const dataFile = path.join(dataDir, 'tickets.json');
+
 if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
-    console.log('📁 Папка data создана');
 }
 
-// Инициализация файла данных
-if (!fs.existsSync(dataPath)) {
-    fs.writeFileSync(dataPath, JSON.stringify([], null, 2));
-    console.log('📄 Файл tickets.json создан');
-}
-
-// Вспомогательная функция для чтения данных
 const readTickets = () => {
     try {
-        const data = fs.readFileSync(dataPath, 'utf8');
+        if (!fs.existsSync(dataFile)) {
+            fs.writeFileSync(dataFile, JSON.stringify([], null, 2));
+            return [];
+        }
+        
+        const data = fs.readFileSync(dataFile, 'utf8');
+        
+        if (!data || data.trim() === '') {
+            fs.writeFileSync(dataFile, JSON.stringify([], null, 2));
+            return [];
+        }
+        
         return JSON.parse(data);
     } catch (error) {
-        console.error('Ошибка чтения файла:', error);
+        console.error('Read error:', error.message);
+        fs.writeFileSync(dataFile, JSON.stringify([], null, 2));
         return [];
     }
 };
 
-// Вспомогательная функция для записи данных
 const writeTickets = (tickets) => {
     try {
-        fs.writeFileSync(dataPath, JSON.stringify(tickets, null, 2));
+        fs.writeFileSync(dataFile, JSON.stringify(tickets, null, 2));
         return true;
     } catch (error) {
-        console.error('Ошибка записи файла:', error);
+        console.error('Write error:', error.message);
         return false;
     }
 };
 
-// GET /api/tickets - получить все заявки
 app.get('/api/tickets', (req, res) => {
     try {
         const tickets = readTickets();
         res.json(tickets);
     } catch (error) {
-        console.error('GET error:', error);
-        res.status(500).json({ error: 'Ошибка при чтении заявок' });
+        res.status(500).json({ error: 'Server error' });
     }
 });
 
-// GET /api/tickets/:id - получить одну заявку
 app.get('/api/tickets/:id', (req, res) => {
     try {
         const tickets = readTickets();
         const ticket = tickets.find(t => t.id === req.params.id);
         
         if (!ticket) {
-            return res.status(404).json({ error: 'Заявка не найдена' });
+            return res.status(404).json({ error: 'Ticket not found' });
         }
         
         res.json(ticket);
     } catch (error) {
-        console.error('GET by id error:', error);
-        res.status(500).json({ error: 'Ошибка при чтении заявки' });
+        res.status(500).json({ error: 'Server error' });
     }
 });
 
-// POST /api/tickets - создать заявку
 app.post('/api/tickets', (req, res) => {
     try {
         const { title, description, priority } = req.body;
         
-        console.log('POST запрос:', { title, description, priority });
-        
-        // Валидация
         if (!title || title.trim().length < 3) {
-            return res.status(400).json({ error: 'Название должно содержать минимум 3 символа' });
+            return res.status(400).json({ error: 'Title must be at least 3 characters' });
         }
         
         if (!description || description.trim().length < 10) {
-            return res.status(400).json({ error: 'Описание должно содержать минимум 10 символов' });
+            return res.status(400).json({ error: 'Description must be at least 10 characters' });
         }
         
-        const validPriorities = ['low', 'medium', 'high'];
-        if (!validPriorities.includes(priority)) {
-            return res.status(400).json({ error: 'Неверный приоритет' });
+        if (!priority || !['low', 'medium', 'high'].includes(priority)) {
+            return res.status(400).json({ error: 'Invalid priority' });
         }
         
         const tickets = readTickets();
@@ -111,138 +105,81 @@ app.post('/api/tickets', (req, res) => {
             priority,
             status: 'new',
             createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            synced: true
+            updatedAt: new Date().toISOString()
         };
         
         tickets.push(newTicket);
         writeTickets(tickets);
         
-        console.log('✅ Создана заявка:', newTicket.id);
         res.status(201).json(newTicket);
     } catch (error) {
-        console.error('POST error:', error);
-        res.status(500).json({ error: 'Ошибка при создании заявки' });
+        res.status(500).json({ error: 'Error creating ticket' });
     }
 });
 
-// PATCH /api/tickets/:id - обновить заявку
 app.patch('/api/tickets/:id', (req, res) => {
     try {
+        const { status, title, description, priority } = req.body;
         const tickets = readTickets();
         const index = tickets.findIndex(t => t.id === req.params.id);
         
         if (index === -1) {
-            return res.status(404).json({ error: 'Заявка не найдена' });
+            return res.status(404).json({ error: 'Ticket not found' });
         }
         
-        const { status, title, description, priority } = req.body;
-        
-        // Валидация статуса
-        const validStatuses = ['new', 'in_progress', 'completed'];
-        if (status && !validStatuses.includes(status)) {
-            return res.status(400).json({ error: 'Неверный статус' });
+        if (status && !['new', 'in_progress', 'completed'].includes(status)) {
+            return res.status(400).json({ error: 'Invalid status' });
         }
         
-        if (title && title.trim().length < 3) {
-            return res.status(400).json({ error: 'Название должно содержать минимум 3 символа' });
-        }
+        if (title && title.trim().length >= 3) tickets[index].title = title.trim();
+        if (description && description.trim().length >= 10) tickets[index].description = description.trim();
+        if (priority && ['low', 'medium', 'high'].includes(priority)) tickets[index].priority = priority;
+        if (status) tickets[index].status = status;
         
-        const updatedTicket = {
-            ...tickets[index],
-            ...(title && { title: title.trim() }),
-            ...(description && { description: description.trim() }),
-            ...(priority && { priority }),
-            ...(status && { status }),
-            updatedAt: new Date().toISOString(),
-            synced: true
-        };
+        tickets[index].updatedAt = new Date().toISOString();
         
-        tickets[index] = updatedTicket;
         writeTickets(tickets);
-        
-        console.log('✅ Обновлена заявка:', req.params.id);
-        res.json(updatedTicket);
+        res.json(tickets[index]);
     } catch (error) {
-        console.error('PATCH error:', error);
-        res.status(500).json({ error: 'Ошибка при обновлении заявки' });
+        res.status(500).json({ error: 'Error updating ticket' });
     }
 });
 
-// DELETE /api/tickets/:id - удалить заявку
 app.delete('/api/tickets/:id', (req, res) => {
     try {
         const tickets = readTickets();
         const filtered = tickets.filter(t => t.id !== req.params.id);
         
         if (filtered.length === tickets.length) {
-            return res.status(404).json({ error: 'Заявка не найдена' });
+            return res.status(404).json({ error: 'Ticket not found' });
         }
         
         writeTickets(filtered);
-        console.log('✅ Удалена заявка:', req.params.id);
         res.status(204).send();
     } catch (error) {
-        console.error('DELETE error:', error);
-        res.status(500).json({ error: 'Ошибка при удалении заявки' });
+        res.status(500).json({ error: 'Error deleting ticket' });
     }
 });
 
-// POST /api/sync - синхронизация массовых операций
-app.post('/api/sync', (req, res) => {
-    try {
-        const { tickets: ticketsToSync } = req.body;
-        
-        console.log('📡 Sync запрос, заявок:', ticketsToSync?.length || 0);
-        
-        if (!Array.isArray(ticketsToSync)) {
-            return res.status(400).json({ error: 'Неверный формат данных' });
-        }
-        
-        const existingTickets = readTickets();
-        
-        // Объединение заявок
-        for (const localTicket of ticketsToSync) {
-            const existingIndex = existingTickets.findIndex(t => t.id === localTicket.id);
-            
-            if (existingIndex === -1) {
-                // Новая заявка
-                existingTickets.push({
-                    ...localTicket,
-                    synced: true,
-                    updatedAt: new Date().toISOString()
-                });
-                console.log('📥 Добавлена новая заявка при синхронизации:', localTicket.id);
-            } else if (localTicket.updatedAt > existingTickets[existingIndex].updatedAt) {
-                // Обновление существующей
-                existingTickets[existingIndex] = {
-                    ...localTicket,
-                    synced: true,
-                    updatedAt: new Date().toISOString()
-                };
-                console.log('🔄 Обновлена заявка при синхронизации:', localTicket.id);
-            }
-        }
-        
-        writeTickets(existingTickets);
-        
-        // Возвращаем все актуальные заявки
-        res.json(existingTickets);
-    } catch (error) {
-        console.error('Sync error:', error);
-        res.status(500).json({ error: 'Ошибка при синхронизации' });
-    }
+app.head('/api/tickets', (req, res) => {
+    res.status(200).end();
 });
 
-// Обработка OPTIONS запросов для CORS
-app.options('/api/*', (req, res) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type');
-    res.sendStatus(200);
+app.get('*', (req, res) => {
+    if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'API endpoint not found' });
+    }
+    
+    const indexPath = path.join(frontendPath, 'index.html');
+    
+    if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+    } else {
+        res.status(404).send('index.html not found');
+    }
 });
 
 app.listen(PORT, () => {
-    console.log(`🚀 Сервер запущен на порту ${PORT}`);
-    console.log(`📋 API доступно по адресу: http://localhost:${PORT}/api/tickets`);
+    console.log(`Server running on port ${PORT}`);
+    console.log(`http://localhost:${PORT}`);
 });
